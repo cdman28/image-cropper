@@ -28,6 +28,20 @@ _IMAGE_FILTER = "이미지 파일 (*.jpg *.jpeg *.png *.bmp *.webp *.tiff *.gif)
 _SAVE_FILTER = "JPEG (*.jpg *.jpeg);;PNG (*.png);;WebP (*.webp);;BMP (*.bmp);;모든 파일 (*.*)"
 
 
+def _shorten_path(path: str, max_len: int = 36) -> str:
+    """긴 폴더 경로를 '드라이브:\\...\\끝 2단계' 형식으로 축약"""
+    if len(path) <= max_len:
+        return path
+    sep = os.sep
+    parts = [p for p in path.split(sep) if p]  # 빈 문자열 제거
+    if len(parts) <= 2:
+        return path
+    drive = parts[0]           # 예: 'D:'
+    tail = sep.join(parts[-2:])  # 예: '사진\\여름여행'
+    short = f"{drive}{sep}...{sep}{tail}"
+    return short if len(short) <= max_len else f"...{sep}{parts[-1]}"
+
+
 class MainWindow(QMainWindow):
     def __init__(self, image_path: str | None = None):
         super().__init__()
@@ -35,6 +49,7 @@ class MainWindow(QMainWindow):
         self._ctx = ContextMenuManager()
         self._image_path: str | None = None
         self._crop_rect = QRect()
+        self._unsaved = False   # 크롭 영역이 변경되었으나 미저장 상태
 
         self._build_ui()
         self._build_menu()
@@ -229,8 +244,12 @@ class MainWindow(QMainWindow):
 
         img = self._handler.get_image()
         name = os.path.basename(path)
-        self.statusBar().showMessage(f"{name}  |  {img.width} × {img.height} px")
+        folder = _shorten_path(os.path.dirname(os.path.abspath(path)))
+        self.statusBar().showMessage(
+            f"{name}  |  {img.width} × {img.height} px  |  📁 {folder}"
+        )
         self.setWindowTitle(f"{APP_TITLE} — {name}")
+        self._unsaved = False
 
     # ── 크롭 처리 ─────────────────────────────────────────────
 
@@ -238,6 +257,7 @@ class MainWindow(QMainWindow):
         self._crop_rect = rect
         ok = rect.width() > 0 and rect.height() > 0
         if ok:
+            self._unsaved = True
             self._info_lbl.setText(
                 f"X: {rect.x()},  Y: {rect.y()}\n"
                 f"크기: {rect.width()} × {rect.height()} px"
@@ -249,6 +269,7 @@ class MainWindow(QMainWindow):
 
     def _reset_crop(self):
         self._crop_rect = QRect()
+        self._unsaved = False
         self._crop_widget.clear_crop()
         self._info_lbl.setText("선택된 영역 없음")
         self._btn_save.setEnabled(False)
@@ -306,8 +327,11 @@ class MainWindow(QMainWindow):
             QMessageBox.Yes | QMessageBox.No,
         )
         if reply == QMessageBox.Yes and self._do_save(self._image_path):
+            self._unsaved = False
             self._load_image(self._image_path)
-            self.statusBar().showMessage("저장 완료!")
+            self.statusBar().showMessage(
+                self.statusBar().currentMessage() + "  ✅ 저장 완료"
+            )
 
     def save_as(self):
         if not self._image_path:
@@ -316,7 +340,11 @@ class MainWindow(QMainWindow):
         default = os.path.join(os.path.dirname(self._image_path), f"{base[0]}_crop{base[1]}")
         path, _ = QFileDialog.getSaveFileName(self, "다른 이름으로 저장", default, _SAVE_FILTER)
         if path and self._do_save(path):
-            self.statusBar().showMessage(f"저장 완료: {path}")
+            self._unsaved = False
+            folder = _shorten_path(os.path.dirname(os.path.abspath(path)))
+            self.statusBar().showMessage(
+                f"✅ 저장 완료  |  {os.path.basename(path)}  |  📁 {folder}"
+            )
             QMessageBox.information(self, "저장 완료", f"저장되었습니다:\n{path}")
 
     # ── 우클릭 메뉴 등록/해제 ────────────────────────────────
@@ -336,3 +364,34 @@ class MainWindow(QMainWindow):
         ok, msg = self._ctx.unregister()
         (QMessageBox.information if ok else QMessageBox.warning)(self, "컨텍스트 메뉴", msg)
         self._refresh_ctx_status()
+
+    # ── 종료 처리 ─────────────────────────────────────────────
+
+    def closeEvent(self, event):
+        """창 닫기 시 미저장 크롭 영역 있으면 저장 여부 확인"""
+        has_unsaved = (
+            self._unsaved
+            and self._image_path is not None
+            and not self._crop_rect.isNull()
+            and self._crop_rect.width() > 0
+        )
+        if not has_unsaved:
+            event.accept()
+            return
+
+        reply = QMessageBox.question(
+            self, "종료 확인",
+            "크롭 영역이 저장되지 않았습니다.\n저장하고 종료하시겠습니까?",
+            QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel,
+            QMessageBox.Save,
+        )
+        if reply == QMessageBox.Save:
+            self.save_as()
+            # 저장 다이얼로그에서 취소 → 그대로 종료하지 않음
+            if self._unsaved:
+                event.ignore()
+                return
+        elif reply == QMessageBox.Cancel:
+            event.ignore()
+            return
+        event.accept()

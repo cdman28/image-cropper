@@ -2,7 +2,7 @@
 
 > 빠르고 화질 저하 없이 이미지를 크롭하는 윈도우 전용 GUI 앱
 
-![Version](https://img.shields.io/badge/version-V1.1.0-blue)
+![Version](https://img.shields.io/badge/version-V1.1.1-blue)
 ![Platform](https://img.shields.io/badge/platform-Windows-lightgrey)
 ![Python](https://img.shields.io/badge/python-3.12-green)
 
