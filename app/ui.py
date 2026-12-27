@@ -1,0 +1,293 @@
+import os
+from PyQt5.QtWidgets import (
+    QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
+    QLabel, QPushButton, QComboBox, QSlider, QFileDialog,
+    QGroupBox, QMessageBox, QAction, QSpinBox, QSizePolicy,
+)
+from PyQt5.QtCore import Qt, QRect
+from PyQt5.QtGui import QPixmap, QKeySequence
+
+from app import APP_TITLE
+from app.crop_widget import CropWidget
+from app.image_handler import ImageHandler
+from app.context_menu import ContextMenuManager
+
+# 비율 프리셋: (표시명, ratio 또는 None)
+_RATIO_PRESETS = [
+    ("자유 (제한 없음)", None),
+    ("1:1 (정사각형)", (1, 1)),
+    ("4:3", (4, 3)),
+    ("3:4", (3, 4)),
+    ("16:9", (16, 9)),
+    ("9:16", (9, 16)),
+    ("2:3", (2, 3)),
+    ("3:2", (3, 2)),
+    ("커스텀", "custom"),
+]
+
+_IMAGE_FILTER = "이미지 파일 (*.jpg *.jpeg *.png *.bmp *.webp *.tiff *.gif);;모든 파일 (*.*)"
+_SAVE_FILTER = "JPEG (*.jpg *.jpeg);;PNG (*.png);;WebP (*.webp);;BMP (*.bmp);;모든 파일 (*.*)"
+
+
+class MainWindow(QMainWindow):
+    def __init__(self, image_path: str | None = None):
+        super().__init__()
+        self._handler = ImageHandler()
+        self._ctx = ContextMenuManager()
+        self._image_path: str | None = None
+        self._crop_rect = QRect()
+
+        self._build_ui()
+        self._build_menu()
+
+        if image_path and os.path.isfile(image_path):
+            self._load_image(image_path)
+
+    # ── UI 구성 ───────────────────────────────────────────────
+
+    def _build_ui(self):
+        self.setWindowTitle(APP_TITLE)
+        self.setMinimumSize(900, 600)
+        self.resize(1120, 700)
+
+        center = QWidget()
+        self.setCentralWidget(center)
+        row = QHBoxLayout(center)
+        row.setContentsMargins(6, 6, 6, 6)
+        row.setSpacing(6)
+
+        self._crop_widget = CropWidget()
+        self._crop_widget.cropChanged.connect(self._on_crop_changed)
+        row.addWidget(self._crop_widget, stretch=1)
+        row.addWidget(self._build_panel())
+
+        self.statusBar().showMessage("이미지를 열어주세요 (파일 메뉴 또는 이미지 열기 버튼)")
+
+    def _build_panel(self) -> QWidget:
+        panel = QWidget()
+        panel.setFixedWidth(230)
+        col = QVBoxLayout(panel)
+        col.setSpacing(8)
+
+        # 파일 열기
+        btn_open = QPushButton("📂  이미지 열기")
+        btn_open.setMinimumHeight(36)
+        btn_open.clicked.connect(self.open_image)
+        col.addWidget(btn_open)
+
+        # ── 크롭 비율 ───────────────────
+        grp_ratio = QGroupBox("크롭 비율")
+        v_ratio = QVBoxLayout(grp_ratio)
+        self._ratio_combo = QComboBox()
+        self._ratio_combo.addItems([label for label, _ in _RATIO_PRESETS])
+        self._ratio_combo.currentIndexChanged.connect(self._on_ratio_changed)
+        v_ratio.addWidget(self._ratio_combo)
+
+        # 커스텀 비율 입력 (기본 숨김)
+        self._custom_w = QSpinBox(); self._custom_w.setRange(1, 9999); self._custom_w.setValue(16)
+        self._custom_h = QSpinBox(); self._custom_h.setRange(1, 9999); self._custom_h.setValue(9)
+        custom_row = QHBoxLayout()
+        custom_row.addWidget(self._custom_w)
+        custom_row.addWidget(QLabel(":"))
+        custom_row.addWidget(self._custom_h)
+        self._custom_widget = QWidget()
+        self._custom_widget.setLayout(custom_row)
+        self._custom_widget.setVisible(False)
+        self._custom_w.valueChanged.connect(self._apply_custom_ratio)
+        self._custom_h.valueChanged.connect(self._apply_custom_ratio)
+        v_ratio.addWidget(self._custom_widget)
+        col.addWidget(grp_ratio)
+
+        # ── 화질 설정 ───────────────────
+        grp_quality = QGroupBox("화질 설정 (JPEG / WebP)")
+        v_quality = QVBoxLayout(grp_quality)
+        self._quality_lbl = QLabel("화질: 95%")
+        self._quality_slider = QSlider(Qt.Horizontal)
+        self._quality_slider.setRange(1, 100)
+        self._quality_slider.setValue(95)
+        self._quality_slider.valueChanged.connect(
+            lambda v: self._quality_lbl.setText(f"화질: {v}%")
+        )
+        v_quality.addWidget(self._quality_lbl)
+        v_quality.addWidget(self._quality_slider)
+        col.addWidget(grp_quality)
+
+        # ── 선택 영역 정보 ──────────────
+        grp_info = QGroupBox("선택 영역 정보")
+        v_info = QVBoxLayout(grp_info)
+        self._info_lbl = QLabel("선택된 영역 없음")
+        self._info_lbl.setWordWrap(True)
+        v_info.addWidget(self._info_lbl)
+        col.addWidget(grp_info)
+
+        # 선택 초기화
+        btn_reset = QPushButton("↺  선택 초기화")
+        btn_reset.clicked.connect(self._reset_crop)
+        col.addWidget(btn_reset)
+
+        col.addStretch()
+
+        # ── 저장 버튼 ───────────────────
+        grp_save = QGroupBox("저장")
+        v_save = QVBoxLayout(grp_save)
+        self._btn_save = QPushButton("💾  그대로 저장")
+        self._btn_save.setMinimumHeight(36)
+        self._btn_save.setEnabled(False)
+        self._btn_save.clicked.connect(self.save_overwrite)
+        self._btn_save_as = QPushButton("📁  다른 이름으로 저장")
+        self._btn_save_as.setMinimumHeight(36)
+        self._btn_save_as.setEnabled(False)
+        self._btn_save_as.clicked.connect(self.save_as)
+        v_save.addWidget(self._btn_save)
+        v_save.addWidget(self._btn_save_as)
+        col.addWidget(grp_save)
+
+        # ── 우클릭 메뉴 등록 ────────────
+        grp_ctx = QGroupBox("마우스 우클릭 메뉴")
+        v_ctx = QVBoxLayout(grp_ctx)
+        self._ctx_lbl = QLabel()
+        self._btn_register = QPushButton("✅  메뉴 등록")
+        self._btn_unregister = QPushButton("❌  메뉴 해제")
+        self._btn_register.clicked.connect(self._register_ctx)
+        self._btn_unregister.clicked.connect(self._unregister_ctx)
+        v_ctx.addWidget(self._ctx_lbl)
+        v_ctx.addWidget(self._btn_register)
+        v_ctx.addWidget(self._btn_unregister)
+        col.addWidget(grp_ctx)
+
+        self._refresh_ctx_status()
+        return panel
+
+    def _build_menu(self):
+        mb = self.menuBar()
+        fm = mb.addMenu("파일(&F)")
+
+        def act(label, shortcut, slot):
+            a = QAction(label, self)
+            if shortcut:
+                a.setShortcut(shortcut)
+            a.triggered.connect(slot)
+            fm.addAction(a)
+            return a
+
+        act("열기(&O)", QKeySequence.Open, self.open_image)
+        fm.addSeparator()
+        act("저장(&S)", QKeySequence.Save, self.save_overwrite)
+        act("다른 이름으로 저장(&A)", QKeySequence.SaveAs, self.save_as)
+        fm.addSeparator()
+        act("종료(&X)", "Alt+F4", self.close)
+
+    # ── 이미지 로드 ───────────────────────────────────────────
+
+    def open_image(self):
+        path, _ = QFileDialog.getOpenFileName(self, "이미지 열기", "", _IMAGE_FILTER)
+        if path:
+            self._load_image(path)
+
+    def _load_image(self, path: str):
+        px = QPixmap(path)
+        if px.isNull():
+            QMessageBox.warning(self, "오류", "이미지를 불러올 수 없습니다.")
+            return
+        try:
+            self._handler.load(path)
+        except Exception as e:
+            QMessageBox.critical(self, "오류", f"이미지 로드 실패:\n{e}")
+            return
+
+        self._image_path = path
+        self._crop_widget.set_image(px)
+        self._reset_crop()
+
+        img = self._handler.get_image()
+        name = os.path.basename(path)
+        self.statusBar().showMessage(f"{name}  |  {img.width} × {img.height} px")
+        self.setWindowTitle(f"{APP_TITLE} — {name}")
+
+    # ── 크롭 처리 ─────────────────────────────────────────────
+
+    def _on_crop_changed(self, rect: QRect):
+        self._crop_rect = rect
+        ok = rect.width() > 0 and rect.height() > 0
+        if ok:
+            self._info_lbl.setText(
+                f"X: {rect.x()},  Y: {rect.y()}\n"
+                f"크기: {rect.width()} × {rect.height()} px"
+            )
+        else:
+            self._info_lbl.setText("선택된 영역 없음")
+        self._btn_save.setEnabled(ok and self._image_path is not None)
+        self._btn_save_as.setEnabled(ok and self._image_path is not None)
+
+    def _reset_crop(self):
+        self._crop_rect = QRect()
+        self._crop_widget.clear_crop()
+        self._info_lbl.setText("선택된 영역 없음")
+        self._btn_save.setEnabled(False)
+        self._btn_save_as.setEnabled(False)
+
+    def _on_ratio_changed(self, idx: int):
+        _, val = _RATIO_PRESETS[idx]
+        is_custom = (val == "custom")
+        self._custom_widget.setVisible(is_custom)
+        if is_custom:
+            self._crop_widget.set_aspect_ratio((self._custom_w.value(), self._custom_h.value()))
+        else:
+            self._crop_widget.set_aspect_ratio(val)
+
+    def _apply_custom_ratio(self):
+        if _RATIO_PRESETS[self._ratio_combo.currentIndex()][1] == "custom":
+            self._crop_widget.set_aspect_ratio((self._custom_w.value(), self._custom_h.value()))
+
+    # ── 저장 ──────────────────────────────────────────────────
+
+    def _do_save(self, path: str) -> bool:
+        if self._crop_rect.isNull() or self._crop_rect.width() < 1:
+            QMessageBox.warning(self, "알림", "크롭 영역을 먼저 선택해주세요.")
+            return False
+        try:
+            self._handler.crop_and_save(self._crop_rect, path, self._quality_slider.value())
+            return True
+        except Exception as e:
+            QMessageBox.critical(self, "저장 오류", str(e))
+            return False
+
+    def save_overwrite(self):
+        if not self._image_path:
+            return
+        reply = QMessageBox.question(
+            self, "덮어쓰기 확인",
+            f"원본 파일을 덮어씁니다.\n{os.path.basename(self._image_path)}\n\n계속하시겠습니까?",
+            QMessageBox.Yes | QMessageBox.No,
+        )
+        if reply == QMessageBox.Yes and self._do_save(self._image_path):
+            self._load_image(self._image_path)
+            self.statusBar().showMessage("저장 완료!")
+
+    def save_as(self):
+        if not self._image_path:
+            return
+        base = os.path.splitext(os.path.basename(self._image_path))
+        default = os.path.join(os.path.dirname(self._image_path), f"{base[0]}_crop{base[1]}")
+        path, _ = QFileDialog.getSaveFileName(self, "다른 이름으로 저장", default, _SAVE_FILTER)
+        if path and self._do_save(path):
+            self.statusBar().showMessage(f"저장 완료: {path}")
+            QMessageBox.information(self, "저장 완료", f"저장되었습니다:\n{path}")
+
+    # ── 우클릭 메뉴 등록/해제 ────────────────────────────────
+
+    def _refresh_ctx_status(self):
+        registered = self._ctx.is_registered()
+        self._ctx_lbl.setText("상태: ✅ 등록됨" if registered else "상태: ❌ 미등록")
+        self._btn_register.setEnabled(not registered)
+        self._btn_unregister.setEnabled(registered)
+
+    def _register_ctx(self):
+        ok, msg = self._ctx.register()
+        (QMessageBox.information if ok else QMessageBox.warning)(self, "컨텍스트 메뉴", msg)
+        self._refresh_ctx_status()
+
+    def _unregister_ctx(self):
+        ok, msg = self._ctx.unregister()
+        (QMessageBox.information if ok else QMessageBox.warning)(self, "컨텍스트 메뉴", msg)
+        self._refresh_ctx_status()
