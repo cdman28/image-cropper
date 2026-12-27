@@ -2,7 +2,7 @@ import os
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
     QLabel, QPushButton, QComboBox, QSlider, QFileDialog,
-    QGroupBox, QMessageBox, QAction, QSpinBox, QSizePolicy,
+    QGroupBox, QMessageBox, QAction, QSpinBox, QButtonGroup,
 )
 from PyQt5.QtCore import Qt, QRect
 from PyQt5.QtGui import QPixmap, QKeySequence
@@ -12,14 +12,13 @@ from app.crop_widget import CropWidget
 from app.image_handler import ImageHandler
 from app.context_menu import ContextMenuManager
 
-# 비율 프리셋: (표시명, ratio 또는 None)
+# 비율 프리셋: (표시명, base_ratio 또는 None/"custom")
+# base_ratio는 항상 가로 기준. 세로 선택 시 w·h 교환 적용.
 _RATIO_PRESETS = [
     ("자유 (제한 없음)", None),
     ("1:1 (정사각형)", (1, 1)),
     ("4:3", (4, 3)),
-    ("3:4", (3, 4)),
     ("16:9", (16, 9)),
-    ("9:16", (9, 16)),
     ("2:3", (2, 3)),
     ("3:2", (3, 2)),
     ("커스텀", "custom"),
@@ -78,6 +77,26 @@ class MainWindow(QMainWindow):
         # ── 크롭 비율 ───────────────────
         grp_ratio = QGroupBox("크롭 비율")
         v_ratio = QVBoxLayout(grp_ratio)
+
+        # 가로 / 세로 방향 버튼
+        orient_row = QHBoxLayout()
+        self._btn_land = QPushButton("🔲 가로")
+        self._btn_port = QPushButton("📱 세로")
+        btn_style = "QPushButton:checked { background:#4a9eed; color:white; border:1px solid #2d7bd4; }"
+        self._btn_land.setCheckable(True)
+        self._btn_port.setCheckable(True)
+        self._btn_land.setChecked(True)
+        self._btn_land.setStyleSheet(btn_style)
+        self._btn_port.setStyleSheet(btn_style)
+        self._orient_group = QButtonGroup(panel)
+        self._orient_group.addButton(self._btn_land, 0)
+        self._orient_group.addButton(self._btn_port, 1)
+        self._orient_group.setExclusive(True)
+        self._orient_group.buttonClicked.connect(lambda _: self._apply_ratio())
+        orient_row.addWidget(self._btn_land)
+        orient_row.addWidget(self._btn_port)
+        v_ratio.addLayout(orient_row)
+
         self._ratio_combo = QComboBox()
         self._ratio_combo.addItems([label for label, _ in _RATIO_PRESETS])
         self._ratio_combo.currentIndexChanged.connect(self._on_ratio_changed)
@@ -93,8 +112,8 @@ class MainWindow(QMainWindow):
         self._custom_widget = QWidget()
         self._custom_widget.setLayout(custom_row)
         self._custom_widget.setVisible(False)
-        self._custom_w.valueChanged.connect(self._apply_custom_ratio)
-        self._custom_h.valueChanged.connect(self._apply_custom_ratio)
+        self._custom_w.valueChanged.connect(self._apply_ratio)
+        self._custom_h.valueChanged.connect(self._apply_ratio)
         v_ratio.addWidget(self._custom_widget)
         col.addWidget(grp_ratio)
 
@@ -160,6 +179,8 @@ class MainWindow(QMainWindow):
 
     def _build_menu(self):
         mb = self.menuBar()
+
+        # 파일 메뉴
         fm = mb.addMenu("파일(&F)")
 
         def act(label, shortcut, slot):
@@ -176,6 +197,13 @@ class MainWindow(QMainWindow):
         act("다른 이름으로 저장(&A)", QKeySequence.SaveAs, self.save_as)
         fm.addSeparator()
         act("종료(&X)", "Alt+F4", self.close)
+
+        # 편집 메뉴 (되돌리기)
+        em = mb.addMenu("편집(&E)")
+        undo_act = QAction("되돌리기(&Z)", self)
+        undo_act.setShortcut(QKeySequence.Undo)
+        undo_act.triggered.connect(self._crop_widget.undo)
+        em.addAction(undo_act)
 
     # ── 이미지 로드 ───────────────────────────────────────────
 
@@ -230,14 +258,31 @@ class MainWindow(QMainWindow):
         _, val = _RATIO_PRESETS[idx]
         is_custom = (val == "custom")
         self._custom_widget.setVisible(is_custom)
-        if is_custom:
-            self._crop_widget.set_aspect_ratio((self._custom_w.value(), self._custom_h.value()))
-        else:
-            self._crop_widget.set_aspect_ratio(val)
+        # 1:1은 방향 의미 없음 → 버튼 비활성
+        is_square = (val == (1, 1))
+        self._btn_land.setEnabled(not is_square)
+        self._btn_port.setEnabled(not is_square)
+        self._apply_ratio()
 
-    def _apply_custom_ratio(self):
-        if _RATIO_PRESETS[self._ratio_combo.currentIndex()][1] == "custom":
-            self._crop_widget.set_aspect_ratio((self._custom_w.value(), self._custom_h.value()))
+    def _apply_ratio(self):
+        """현재 콤보 + 방향 설정으로 crop_widget에 비율 적용"""
+        idx = self._ratio_combo.currentIndex()
+        _, val = _RATIO_PRESETS[idx]
+
+        if val is None:
+            self._crop_widget.set_aspect_ratio(None)
+            return
+
+        if val == "custom":
+            rw, rh = self._custom_w.value(), self._custom_h.value()
+        else:
+            rw, rh = val
+
+        # 세로 모드: 가로·세로 교환
+        if self._orient_group.checkedId() == 1 and rw != rh:
+            rw, rh = rh, rw
+
+        self._crop_widget.set_aspect_ratio((rw, rh))
 
     # ── 저장 ──────────────────────────────────────────────────
 
