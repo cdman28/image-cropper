@@ -48,6 +48,9 @@ class CropWidget(QWidget):
         # 되돌리기 히스토리
         self._history: list[QRect] = []
 
+        # 기본 크롭 모드: 이미지 전체를 감싸는 영역 자동 유지 (resize 시도 재설정)
+        self._full_crop_mode = False
+
         self.setMinimumSize(400, 300)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMouseTracking(True)
@@ -61,12 +64,9 @@ class CropWidget(QWidget):
         self._history.clear()
         self._preview = False
         self._preview_px = None
+        self._full_crop_mode = True   # 이미지 로드 시 전체 크롭 모드 활성화
         self._update_scaled()
-        # 이미지 로드 시 전체 이미지를 감싸는 기본 크롭 영역 자동 설정
-        if self._scaled:
-            self._crop = QRect(self._ox, self._oy,
-                               self._scaled.width(), self._scaled.height())
-            self.cropChanged.emit(self.get_image_crop_rect())
+        self._set_full_crop()
         self.update()
 
     def set_aspect_ratio(self, ratio):
@@ -83,6 +83,7 @@ class CropWidget(QWidget):
     def clear_crop(self):
         self._push_history()
         self._crop = QRect()
+        self._full_crop_mode = False  # 명시적 초기화이므로 기본 크롭 모드 해제
         self._preview = False
         self._preview_px = None
         self.update()
@@ -115,9 +116,13 @@ class CropWidget(QWidget):
 
     def resizeEvent(self, event):
         self._update_scaled()
-        # 비율 고정 모드에서 창 크기 변경 시 중앙 재배치
-        if self._ratio is not None and self._scaled and not self._crop.isNull():
-            self._auto_place()
+        if self._scaled:
+            if self._full_crop_mode:
+                # 기본 크롭 모드: resize 시 전체 이미지로 크롭 영역 재설정
+                self._set_full_crop()
+            elif self._ratio is not None and not self._crop.isNull():
+                # 비율 고정 모드: 비율 유지하며 중앙 재배치
+                self._auto_place()
         super().resizeEvent(event)
 
     def paintEvent(self, event):
@@ -179,18 +184,21 @@ class CropWidget(QWidget):
 
         if handle:
             self._push_history()
+            self._full_crop_mode = False  # 사용자가 직접 핸들 조작 시 해제
             self._drag_mode = 'handle'
             self._active_handle = handle
             self._snap = QRect(self._crop)
             self._drag_start = pos
         elif not self._crop.isNull() and self._crop.contains(pos):
             self._push_history()
+            self._full_crop_mode = False  # 사용자가 직접 이동 시 해제
             self._drag_mode = 'move'
             self._snap = QRect(self._crop)
             self._drag_start = pos
             self.setCursor(Qt.ClosedHandCursor)
         else:
             self._push_history()
+            self._full_crop_mode = False  # 사용자가 새로 드래그 시 해제
             self._drag_mode = 'new'
             self._drag_start = self._clamp(pos)
             self._crop = QRect()
@@ -268,6 +276,14 @@ class CropWidget(QWidget):
         self._scaled = self._pixmap.scaled(
             sw2, sh2, Qt.KeepAspectRatio, Qt.SmoothTransformation
         )
+
+    def _set_full_crop(self):
+        """스케일된 이미지 전체를 크롭 영역으로 설정"""
+        if not self._scaled:
+            return
+        self._crop = QRect(self._ox, self._oy,
+                           self._scaled.width(), self._scaled.height())
+        self.cropChanged.emit(self.get_image_crop_rect())
 
     def _clamp(self, pos: QPoint) -> QPoint:
         if not self._scaled:
