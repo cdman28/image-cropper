@@ -62,6 +62,11 @@ class CropWidget(QWidget):
         self._preview = False
         self._preview_px = None
         self._update_scaled()
+        # 이미지 로드 시 전체 이미지를 감싸는 기본 크롭 영역 자동 설정
+        if self._scaled:
+            self._crop = QRect(self._ox, self._oy,
+                               self._scaled.width(), self._scaled.height())
+            self.cropChanged.emit(self.get_image_crop_rect())
         self.update()
 
     def set_aspect_ratio(self, ratio):

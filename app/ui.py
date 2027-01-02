@@ -89,6 +89,19 @@ class MainWindow(QMainWindow):
         btn_open.clicked.connect(self.open_image)
         col.addWidget(btn_open)
 
+        # ── 이미지 회전 ───────────────────
+        grp_rotate = QGroupBox("이미지 회전")
+        v_rotate = QVBoxLayout(grp_rotate)
+        rotate_row = QHBoxLayout()
+        btn_rotate_ccw = QPushButton("↺  반시계")
+        btn_rotate_cw = QPushButton("시계  ↻")
+        btn_rotate_ccw.clicked.connect(lambda: self._rotate_image(-90))
+        btn_rotate_cw.clicked.connect(lambda: self._rotate_image(90))
+        rotate_row.addWidget(btn_rotate_ccw)
+        rotate_row.addWidget(btn_rotate_cw)
+        v_rotate.addLayout(rotate_row)
+        col.addWidget(grp_rotate)
+
         # ── 크롭 비율 ───────────────────
         grp_ratio = QGroupBox("크롭 비율")
         v_ratio = QVBoxLayout(grp_ratio)
@@ -226,6 +239,38 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getOpenFileName(self, "이미지 열기", "", _IMAGE_FILTER)
         if path:
             self._load_image(path)
+
+    def _rotate_image(self, angle: int):
+        """이미지를 회전 (angle: 90 또는 -90)"""
+        if not self._image_path:
+            QMessageBox.warning(self, "알림", "먼저 이미지를 열어주세요.")
+            return
+        try:
+            self._handler.rotate(angle)
+            # 회전 후 QPixmap 재생성
+            px = self._handler.get_image().copy()
+            from PyQt5.QtGui import QPixmap
+            from PIL import Image
+            img_pil = self._handler.get_image()
+            # PIL Image를 QPixmap으로 변환
+            rgb_img = img_pil.convert('RGB') if img_pil.mode != 'RGB' else img_pil
+            px = QPixmap()
+            px.loadFromData(rgb_img.tobytes('raw', 'RGB'), 'PPM')
+            # 더 안정적인 방식: PIL to QPixmap
+            from PIL.ImageQt import ImageQt
+            px = QPixmap.fromImage(ImageQt(img_pil))
+            
+            self._crop_widget.set_image(px)
+            self._reset_crop()
+            
+            img = self._handler.get_image()
+            name = os.path.basename(self._image_path)
+            self.statusBar().showMessage(
+                f"{name}  |  {img.width} × {img.height} px  ✅ 회전됨"
+            )
+            self._unsaved = True
+        except Exception as e:
+            QMessageBox.critical(self, "회전 오류", str(e))
 
     def _load_image(self, path: str):
         px = QPixmap(path)

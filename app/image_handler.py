@@ -19,6 +19,13 @@ class ImageHandler:
     def get_image(self):
         return self._image
 
+    def rotate(self, angle: int):
+        """이미지를 시계 방향으로 회전 (90, 180, 270도)"""
+        if self._image is None:
+            raise RuntimeError("이미지가 로드되지 않았습니다")
+        # PIL의 rotate는 반시계 방향이므로 음수 처리
+        self._image = self._image.rotate(-angle, expand=False)
+
     def crop_and_save(self, rect: QRect, save_path: str, quality: int = 95):
         if self._image is None:
             raise RuntimeError("이미지가 로드되지 않았습니다")
