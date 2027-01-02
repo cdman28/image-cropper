@@ -1,3 +1,4 @@
+import io
 import os
 from PyQt5.QtWidgets import (
     QMainWindow, QWidget, QHBoxLayout, QVBoxLayout,
@@ -5,7 +6,7 @@ from PyQt5.QtWidgets import (
     QGroupBox, QMessageBox, QAction, QSpinBox, QButtonGroup,
 )
 from PyQt5.QtCore import Qt, QRect
-from PyQt5.QtGui import QPixmap, QKeySequence
+from PyQt5.QtGui import QPixmap, QImage, QKeySequence
 
 from app import APP_TITLE
 from app.crop_widget import CropWidget
@@ -241,34 +242,27 @@ class MainWindow(QMainWindow):
             self._load_image(path)
 
     def _rotate_image(self, angle: int):
-        """이미지를 회전 (angle: 90 또는 -90)"""
+        """이미지를 회전 (angle: 90 시계방향, -90 반시계방향)"""
         if not self._image_path:
             QMessageBox.warning(self, "알림", "먼저 이미지를 열어주세요.")
             return
         try:
             self._handler.rotate(angle)
-            # 회전 후 QPixmap 재생성
-            px = self._handler.get_image().copy()
-            from PyQt5.QtGui import QPixmap
-            from PIL import Image
             img_pil = self._handler.get_image()
-            # PIL Image를 QPixmap으로 변환
-            rgb_img = img_pil.convert('RGB') if img_pil.mode != 'RGB' else img_pil
+            # PIL Image → PNG bytes → QPixmap (모든 모드에서 안전한 변환)
+            buf = io.BytesIO()
+            img_pil.save(buf, format='PNG')
+            buf.seek(0)
             px = QPixmap()
-            px.loadFromData(rgb_img.tobytes('raw', 'RGB'), 'PPM')
-            # 더 안정적인 방식: PIL to QPixmap
-            from PIL.ImageQt import ImageQt
-            px = QPixmap.fromImage(ImageQt(img_pil))
-            
-            self._crop_widget.set_image(px)
-            self._reset_crop()
-            
-            img = self._handler.get_image()
+            px.loadFromData(buf.getvalue())
+
+            self._crop_widget.set_image(px)  # set_image에서 기본 크롭 영역 자동 설정
+            self._unsaved = True
+
             name = os.path.basename(self._image_path)
             self.statusBar().showMessage(
-                f"{name}  |  {img.width} × {img.height} px  ✅ 회전됨"
+                f"{name}  |  {img_pil.width} × {img_pil.height} px  ✅ 회전됨"
             )
-            self._unsaved = True
         except Exception as e:
             QMessageBox.critical(self, "회전 오류", str(e))
 
@@ -284,8 +278,8 @@ class MainWindow(QMainWindow):
             return
 
         self._image_path = path
-        self._crop_widget.set_image(px)
-        self._reset_crop()
+        self._crop_widget.set_image(px)  # 기본 크롭 영역 자동 설정
+        self._unsaved = False
 
         img = self._handler.get_image()
         name = os.path.basename(path)
@@ -294,7 +288,6 @@ class MainWindow(QMainWindow):
             f"{name}  |  {img.width} × {img.height} px  |  📁 {folder}"
         )
         self.setWindowTitle(f"{APP_TITLE} — {name}")
-        self._unsaved = False
 
     # ── 크롭 처리 ─────────────────────────────────────────────
 

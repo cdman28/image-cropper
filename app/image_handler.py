@@ -23,8 +23,9 @@ class ImageHandler:
         """이미지를 시계 방향으로 회전 (90, 180, 270도)"""
         if self._image is None:
             raise RuntimeError("이미지가 로드되지 않았습니다")
+        # expand=True: 회전 후 이미지 크기를 자동 조정 (가로↔세로 전환)
         # PIL의 rotate는 반시계 방향이므로 음수 처리
-        self._image = self._image.rotate(-angle, expand=False)
+        self._image = self._image.rotate(-angle, expand=True)
 
     def crop_and_save(self, rect: QRect, save_path: str, quality: int = 95):
         if self._image is None:
